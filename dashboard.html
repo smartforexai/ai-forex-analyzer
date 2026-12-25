@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Forex Analyzer</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    :root {
+      --bg: #0f1115;
+      --panel: #171a21;
+      --border: #2a2f3a;
+      --text: #eef2f6;
+      --muted: #9aa4b2;
+      --accent: #ff6a00;
+      --silver: #c8d0da;
+      --danger: #ff5c5c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 20px;
+    }
+    .top {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      margin-bottom: 16px;
+    }
+    .muted { color: var(--muted); font-size: 14px; }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    select, input, button {
+      background: #101318;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-size: 14px;
+    }
+    button {
+      background: var(--accent);
+      color: #0b0d10;
+      border: none;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+    }
+    .label { color: var(--muted); font-size: 13px; margin-bottom: 6px; }
+    .val { font-size: 20px; font-weight: 700; }
+    .chart-box {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+    }
+    #errBox {
+      color: var(--danger);
+      margin-top: 10px;
+      font-size: 14px;
+      white-space: pre-wrap;
+    }
+  </style>
+</head>
+<body>
+  <div class="top">
+    <div>
+      <h2 style="margin:0;">AI Forex Analyzer</h2>
+      <div id="status" class="muted">جاري التحميل...</div>
+    </div>
+    <div class="controls">
+      <select id="pair">
+        <option value="EUR/USD">EUR/USD</option>
+        <option value="GBP/USD">GBP/USD</option>
+        <option value="USD/JPY">USD/JPY</option>
+        <option value="AUD/USD">AUD/USD</option>
+      </select>
+      <select id="interval">
+        <option value="15m">15m</option>
+        <option value="1h" selected>1h</option>
+        <option value="4h">4h</option>
+        <option value="1d">1d</option>
+      </select>
+      <input id="slPips" type="number" value="25" min="5" max="500" step="1" title="SL Pips" />
+      <select id="rr">
+        <option value="1.5">R:R 1:1.5</option>
+        <option value="2" selected>R:R 1:2</option>
+        <option value="3">R:R 1:3</option>
+      </select>
+      <button id="refreshBtn" type="button">تحديث</button>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="card"><div class="label">السعر الحالي</div><div id="priceVal" class="val">--</div></div>
+    <div class="card"><div class="label">الإشارة</div><div id="signalVal" class="val">--</div></div>
+    <div class="card"><div class="label">RSI (14)</div><div id="rsiVal" class="val">--</div></div>
+    <div class="card"><div class="label">SMA (20)</div><div id="smaVal" class="val">--</div></div>
+    <div class="card"><div class="label">Stop Loss</div><div id="slVal" class="val">--</div></div>
+    <div class="card"><div class="label">Take Profit</div><div id="tpVal" class="val">--</div></div>
+    <div class="card"><div class="label">المخاطرة</div><div id="riskInfo" class="val">--</div></div>
+    <div class="card"><div class="label">آخر إغلاق</div><div id="macdVal" class="val">--</div></div>
+  </div>
+
+  <div class="chart-box">
+    <canvas id="chart" height="110"></canvas>
+    <div id="errBox"></div>
+  </div>
+
+  <script>
+    let chart;
+
+    const calcSMA = (arr, p) =>
+      arr.map((_, i) =>
+        i < p - 1 ? null : arr.slice(i - p + 1, i + 1).reduce((a, b) => a + b, 0) / p
+      );
+
+    const calcRSI = (arr, p = 14) => {
+      if (arr.length <= p) return null;
+      let gains = 0, losses = 0;
+      for (let i = arr.length - p; i < arr.length; i++) {
+        const d = arr[i] - arr[i - 1];
+        if (d >= 0) gains += d;
+        else losses -= d;
+      }
+      if (losses === 0) return 100;
+      const rs = (gains / p) / (losses / p);
+      return 100 - (100 / (1 + rs));
+    };
+
+    function calcSLTP(pair, price, rsi, lastSma, slPips, rr) {
+      const isJPY = String(pair || "").toUpperCase().replace("/", "").endsWith("JPY");
+      const pipSize = isJPY ? 0.01 : 0.0001;
+      const decimals = isJPY ? 3 : 5;
+      const dist = slPips * pipSize;
+
+      let side = "BUY";
+      if (rsi != null && rsi >= 70) side = "SELL";
+      else if (rsi != null && rsi <= 30) side = "BUY";
+      else if (lastSma != null && price < lastSma) side = "SELL";
+
+      const sl = side === "BUY" ? price - dist : price + dist;
+      const tp = side === "BUY" ? price + dist * rr : price - dist * rr;
+      return {
+        side,
+        sl: sl.toFixed(decimals),
+        tp: tp.toFixed(decimals),
+        slPips,
+        tpPips: (slPips * rr).toFixed(1)
+      };
+    }
+
+    const setText = (id, text) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = text;
+    };
+
+    async function loadAll() {
+      const pairEl = document.getElementById("pair");
+      const intervalEl = document.getElementById("interval");
+      const pair = pairEl ? pairEl.value : "EUR/USD";
+      const interval = intervalEl ? intervalEl.value : "1h";
+
+      setText("errBox", "");
+      setText("status", "جاري تحديث البيانات...");
+
+      try {
+        const [pRes, sRes] = await Promise.all([
+          fetch(`/price?pair=${encodeURIComponent(pair)}`),
+          fetch(`/series?pair=${encodeURIComponent(pair)}&interval=${encodeURIComponent(interval)}`)
+        ]);
+
+        const pData = await pRes.json();
+        const sData = await sRes.json();
+
+        if (!pRes.ok) throw new Error(pData.detail || "خطأ في /price");
+        if (!sRes.ok) throw new Error(sData.detail || "خطأ في /series");
+
+        const closes = (sData.closes || []).map(Number).filter(Number.isFinite);
+        const labels = sData.labels || [];
+        const priceNum = Number(pData.price);
+        const basePrice = Number.isFinite(priceNum) ? priceNum : (closes.at(-1) ?? 0);
+        const isJPY = String(pair).toUpperCase().replace("/", "").endsWith("JPY");
+        const priceDecimals = isJPY ? 3 : 5;
+
+        setText("priceVal", Number.isFinite(priceNum) ? priceNum.toFixed(priceDecimals) : "--");
+
+        const rsi = calcRSI(closes, 14);
+        setText("rsiVal", rsi == null ? "--" : rsi.toFixed(2));
+
+        const sma = calcSMA(closes, 20);
+        const lastSma = sma.at(-1);
+        setText("smaVal", lastSma == null ? "--" : lastSma.toFixed(priceDecimals));
+
+        const slPipsEl = document.getElementById("slPips");
+        const rrEl = document.getElementById("rr");
+        const slPips = Math.max(5, Number(slPipsEl ? slPipsEl.value : 25) || 25);
+        const rr = Number(rrEl ? rrEl.value : 2) || 2;
+        const trade = calcSLTP(pair, basePrice, rsi, lastSma, slPips, rr);
+
+        setText("slVal", `${trade.sl} (${trade.slPips} pip)`);
+        setText("tpVal", `${trade.tp} (${trade.tpPips} pip)`);
+        setText("riskInfo", `${trade.side} • R:R 1:${rr}`);
+
+        const sig =
+          rsi == null
+            ? "انتظار"
+            : rsi < 30
+              ? "شراء (Oversold)"
+              : rsi > 70
+                ? "بيع (Overbought)"
+                : trade.side;
+
+        setText("signalVal", sig);
+
+        const lastClose = closes.at(-1);
+        setText(
+          "macdVal",
+          `آخر إغلاق: ${Number.isFinite(lastClose) ? lastClose.toFixed(priceDecimals) : "--"}`
+        );
+
+        const canvas = document.getElementById("chart");
+        if (canvas && typeof Chart !== "undefined") {
+          if (chart) chart.destroy();
+          chart = new Chart(canvas, {
+            type: "line",
+            data: {
+              labels,
+              datasets: [
+                { label: pair, data: closes, borderColor: "#ff6a00", tension: 0.2, pointRadius: 0 },
+                { label: "SMA 20", data: sma, borderColor: "#c8d0da", tension: 0.2, pointRadius: 0 }
+              ]
+            },
+            options: { responsive: true, animation: false }
+          });
+        }
+
+        setText("status", `محدّث الآن (${pair} - ${interval})`);
+      } catch (e) {
+        setText("status", "حدث خطأ أثناء التحميل");
+        setText("errBox", e && e.message ? e.message : String(e));
+      }
+    }
+
+    document.addEventListener("DOMContentLoaded", () => {
+      ["refreshBtn", "pair", "interval", "rr", "slPips"].forEach((id) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        const evt = el.tagName === "BUTTON" ? "click" : "change";
+        el.addEventListener(evt, loadAll);
+      });
+      loadAll();
+    });
+  </script>
+</body>
+</html>

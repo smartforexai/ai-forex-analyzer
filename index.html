@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <title>AI Forex Analyzer - Live Prices</title>
+  <style>
+    body { font-family: Tahoma, Arial, sans-serif; background: #111; color: #eee; padding: 24px; }
+    .card { background: #1b1b1b; border: 1px solid #333; border-radius: 10px; padding: 16px; margin-bottom: 12px; }
+    .pair { font-size: 20px; font-weight: bold; color: #ff8c00; }
+    .price { font-size: 28px; margin-top: 6px; }
+    .meta { font-size: 12px; color: #aaa; margin-top: 6px; }
+  </style>
+</head>
+<body>
+  <h2>الأسعار اللحظية (تحديث تلقائي كل 15 ثانية)</h2>
+  <div id="prices"></div>
+<div id="market-status" class="meta" style="margin-bottom: 14px;">جاري فحص حالة السوق...</div>
+  <script>
+    const API_BASE = "http://127.0.0.1:8000";
+    const PAIRS = ["EUR/USD", "GBP/USD", "USD/JPY"];
+    let busy = false;
+
+async function loadMarketStatus() {
+  const el = document.getElementById("market-status");
+  try {
+    const res = await fetch(`${API_BASE}/market-status`, { cache: "no-store" });
+    const data = await res.json();
+    if (data.is_open) {
+      el.textContent = `حالة السوق: مفتوح (${data.utc_time})`;
+      el.style.color = "#4ade80";
+    } else {
+      el.textContent = `حالة السوق: مغلق (${data.utc_time})`;
+      el.style.color = "#f87171";
+    }
+  } catch (e) { el.textContent = "حالة السوق: تعذر التحقق";
+    el.style.color = "#ff8c00";
+  }
+}
+    async function loadAllPrices() {
+      if (busy || document.hidden) return;
+      busy = true;
+
+      const container = document.getElementById("prices");
+      const cards = [];
+
+      for (const pair of PAIRS) {
+        try {
+          const res = await fetch(`${API_BASE}/price?pair=${encodeURIComponent(pair)}`, { cache: "no-store" });
+          const data = await res.json();
+          const value = data.price ?? data.value ?? JSON.stringify(data);
+          cards.push(`
+            <div class="card">
+              <div class="pair">${pair}</div>
+              <div class="price">${value}</div>
+              <div class="meta">آخر تحديث: ${new Date().toLocaleTimeString("ar-EG")}</div>
+            </div>
+          `);
+        } catch (e) {
+          cards.push(`
+            <div class="card">
+              <div class="pair">${pair}</div>
+              <div class="price">خطأ في الجلب</div>
+            </div>
+          `);
+        }
+      }
+
+      container.innerHTML = cards.join("");
+      busy = false;
+    }
+
+    loadAllPrices();
+    setInterval(loadAllPrices, 15000);
+loadMarketStatus();
+setInterval(loadMarketStatus, 60000);
+  </script>
+</body>
+</html>
